@@ -28,3 +28,8 @@ fn drag_ghost() {
 fn images() {
     check(Scene::Images);
 }
+
+#[test]
+fn glass() {
+    check(Scene::Glass);
+}

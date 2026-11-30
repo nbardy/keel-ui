@@ -70,7 +70,11 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let bw = i.params.x;
     let outer = coverage(box_sdf(i.local, hs, i.radii));
     let inner = coverage(box_sdf(i.local, hs - bw, max(i.radii - bw, vec4<f32>(0.0))));
-    let shape = outer * (i.border * (1.0 - inner) + i.fill * inner);
+    // The fill runs under the border (CSS border-box background, and kit_raster strokes the border over the fill):
+    // in the ring it is border over fill. Replacing the fill there only agreed with the CPU for opaque borders; a
+    // translucent hairline over translucent glass showed the difference along the whole edge.
+    let ring = 1.0 - inner;
+    let shape = outer * (i.fill * (1.0 - ring * i.border.a) + i.border * ring);
 
     let blur = i.params.y;
     let spread = i.params.z;

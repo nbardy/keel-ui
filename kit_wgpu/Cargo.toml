@@ -33,6 +33,8 @@ kit_input.workspace = true
 pollster = "0.4"
 # Parity test: the same fixtures drawn by the CPU backend. Dev-only, so the backends still never depend on each other.
 kit_raster.workspace = true
+# Shader validation test: the same WGSL front end and validator wgpu runs, without a device.
+naga = { version = "30", features = ["wgsl-in"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 wgpu = { version = "30", default-features = false, features = ["metal", "vulkan", "gles", "wgsl"] }

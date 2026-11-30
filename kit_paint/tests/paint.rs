@@ -208,3 +208,31 @@ fn scroll_offset_moves_content_but_not_the_clip() {
     };
     assert_eq!(*fill, Rect::new(0.0, -15.0, 100.0, 35.0));
 }
+
+#[test]
+fn a_blurred_backdrop_surface_paints_glass_right_under_its_fill() {
+    let surface = |backdrop| kit_core::Surface {
+        fill: black(),
+        radii: kit_core::kurbo::RoundedRectRadii::from_single_radius(8.0),
+        border: kit_core::Border::None,
+        shadow: kit_core::Shadow::None,
+        backdrop,
+    };
+    let glass = surface(kit_core::Backdrop::Blur { radius: 20.0 });
+    let list = paint_tree(panel(Style::column(), glass, vec![leaf()]));
+    assert!(
+        matches!(
+            &list.items[..],
+            [Draw::BackdropBlur { rect, radius, .. }, Draw::RoundRect { rect: fill, .. }, Draw::Fill { .. }]
+                if *radius == 20.0 && rect == fill
+        ),
+        "{:?}",
+        list.items
+    );
+    let list = paint_tree(panel(
+        Style::column(),
+        surface(kit_core::Backdrop::None),
+        vec![],
+    ));
+    assert!(matches!(&list.items[..], [Draw::RoundRect { .. }]));
+}

@@ -8,6 +8,7 @@
 //! Text is the real `CosmicText` over the bundled Inter (`kit_view::testing::text_system`), so goldens move when
 //! cosmic-text or the font bytes change: re-bless them in one commit.
 
+mod backdrop;
 mod convert;
 mod glyph;
 pub mod golden;

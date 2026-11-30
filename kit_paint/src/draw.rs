@@ -56,6 +56,15 @@ pub enum Draw {
         border: Border,
         shadow: Shadow,
     },
+    /// Frosted glass: the backdrop blurred by a Gaussian of standard deviation `radius` logical px, inside the rounded
+    /// rect, opaque. The backdrop is what the whole UI is drawn over (the game scene the host hands the GPU renderer;
+    /// on the CPU, the target's contents before `render`), never UI drawn earlier in this list. A renderer given no
+    /// backdrop draws nothing, so the translucent fill that follows (`Surface::backdrop`) shows alone.
+    BackdropBlur {
+        rect: Rect,
+        radii: RoundedRectRadii,
+        radius: f64,
+    },
     /// Every glyph of a `CosmicText` layout (`buffer(layout).layout_runs()`), with `origin` the layout's top-left.
     /// Glyphs without a colour of their own (`color_opt: None`) use `brush`. The renderer is handed the same
     /// `CosmicText`: the painter has no access to shaped glyphs, only to ids.
@@ -107,6 +116,7 @@ impl DrawList {
                 Draw::Fill { .. }
                 | Draw::Stroke { .. }
                 | Draw::RoundRect { .. }
+                | Draw::BackdropBlur { .. }
                 | Draw::Glyphs { .. }
                 | Draw::Image { .. }
                 | Draw::Caret { .. } => {}
@@ -134,6 +144,7 @@ impl DrawList {
                 Draw::Fill { .. }
                 | Draw::Stroke { .. }
                 | Draw::RoundRect { .. }
+                | Draw::BackdropBlur { .. }
                 | Draw::Glyphs { .. }
                 | Draw::Image { .. }
                 | Draw::Caret { .. } => out.push(outside),

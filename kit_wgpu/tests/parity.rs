@@ -32,6 +32,7 @@ enum Kind {
     Caret,
     Layer,
     Image,
+    Glass,
 }
 
 /// Exhaustive on purpose: a new `Draw` variant must be given a kind here, and then `ALL_KINDS` makes the coverage
@@ -42,13 +43,15 @@ fn kind(draw: &Draw) -> Kind {
         Draw::Fill { .. } => Kind::Fill,
         Draw::Stroke { .. } => Kind::Stroke,
         Draw::RoundRect { .. } => Kind::RoundRect,
+        Draw::BackdropBlur { .. } => Kind::Glass,
         Draw::Glyphs { .. } => Kind::Glyphs,
         Draw::Caret { .. } => Kind::Caret,
         Draw::PushLayer { .. } | Draw::PopLayer => Kind::Layer,
     }
 }
 
-const ALL_KINDS: [Kind; 7] = [
+const ALL_KINDS: [Kind; 8] = [
+    Kind::Glass,
     Kind::Image,
     Kind::Fill,
     Kind::Stroke,
@@ -76,8 +79,9 @@ fn gpu_picture(fx: &mut Fixture, list: &DrawList) -> Vec<Px> {
     for pixels in &fx.pixels {
         gpu.ui.register_pixels(pixels).expect("fixture pixels");
     }
-    let [r, g, b, a] = fx.backdrop.components.map(f64::from);
-    gpu.frame(Some([r, g, b, a]), list, &mut fx.text)
+    // The fixture's backdrop is seeded into the target, which is also the glass backdrop (as the CPU's is).
+    gpu.seed(fx.backdrop.data());
+    gpu.frame_over(list, &mut fx.text)
         .expect("gpu renders the scene");
     gpu.read()
 }

@@ -44,7 +44,7 @@ pub use checkbox::{Check, Checkbox, checkbox};
 pub use combo_box::{ComboBox, combo_box};
 pub use common::{Press, pressable};
 pub use icon::{Icon, Ink, PathEl};
-pub use panel::{inset, panel};
+pub use panel::{glass, inset, panel};
 pub use scroll::{OVERSCAN, reveal_row, virtual_list, virtual_rows, visible_rows};
 pub use text_field::{Submitted, TextArea, TextField, text_area, text_field};
 pub use ui::{Text, Ui};

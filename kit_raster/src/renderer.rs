@@ -47,7 +47,8 @@ impl RasterUi {
         self.images.release(image)
     }
 
-    /// Draws `list` over the existing contents of `target`. All-or-nothing: on `Err` the target is untouched.
+    /// Draws `list` over the existing contents of `target`, which are also the backdrop `Draw::BackdropBlur` blurs.
+    /// All-or-nothing: on `Err` the target is untouched.
     pub fn render(
         &mut self,
         list: &DrawList,
@@ -60,6 +61,7 @@ impl RasterUi {
             size: (target.width(), target.height()),
             text,
             stack: LayerStack::over(target),
+            backdrop: target,
         };
         for item in &list.items {
             frame.draw(item)?;
@@ -76,6 +78,8 @@ struct Frame<'a> {
     size: (u32, u32),
     text: &'a mut CosmicText,
     stack: LayerStack,
+    /// The target before this render (the layer stack draws on its own copy).
+    backdrop: &'a Pixmap,
 }
 
 impl Frame<'_> {
@@ -104,6 +108,17 @@ impl Frame<'_> {
                 border,
                 shadow,
             } => self.round_rect(*rect, *radii, fill, border, shadow),
+            Draw::BackdropBlur {
+                rect,
+                radii,
+                radius,
+            } => crate::backdrop::draw(
+                self.stack.top(),
+                self.backdrop,
+                (*rect, *radii),
+                *radius,
+                self.scale,
+            ),
             Draw::Glyphs {
                 layout,
                 origin,

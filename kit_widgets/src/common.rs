@@ -19,6 +19,7 @@ pub(crate) fn surface(fill: Color, r: f64, border: Border, shadow: Shadow) -> Su
         radii: radii(r),
         border,
         shadow,
+        backdrop: kit_core::Backdrop::None,
     }
 }
 

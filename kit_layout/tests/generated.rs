@@ -182,6 +182,7 @@ fn surface() -> kit_core::Surface {
         radii: Default::default(),
         border: kit_core::Border::None,
         shadow: kit_core::Shadow::None,
+        backdrop: kit_core::Backdrop::None,
     }
 }
 

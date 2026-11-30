@@ -1077,6 +1077,7 @@ dependencies = [
  "kit_raster",
  "kit_view",
  "lyon",
+ "naga",
  "pollster",
  "wgpu",
 ]

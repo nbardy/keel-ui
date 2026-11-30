@@ -32,8 +32,22 @@
 //!   overlap itself, so it just has `DrawList::effective_opacities` multiplied into its colour. Each group costs one
 //!   full-target offscreen pass: many simultaneous fading panels are not free.
 //! * Brushes are solid only; a gradient or image brush is `RenderError::UnsupportedBrush`.
+//!
+//! # Frosted glass
+//! `Draw::BackdropBlur` (a `Surface` with `Backdrop::Blur`) samples the scene the UI is drawn over, which the host
+//! passes to [`WgpuUi::render_over`] / [`UiFrame::record_over`] as a [`BackdropTexture`]:
+//! ```text
+//! // scene_color: the 3D pass's colour texture (TEXTURE_BINDING), possibly the very texture the UI draws on
+//! frame.record_over(&list, FrameTarget { encoder: &mut encoder, view: &swap_view, format, size },
+//!     BackdropTexture { view: &scene_color_view, format: scene_format })?;
+//! ```
+//! A frame with glass items runs a Dual-Kawase pyramid per distinct blur strength (`blur.rs`) before the UI passes,
+//! then composites each rounded rect in draw order; a frame without them does no blur work. Glass never samples UI
+//! drawn earlier in the same list. With no backdrop (`render`/`record`) glass items draw nothing and the translucent
+//! fill that follows them shows alone.
 
 mod atlas;
+mod blur;
 mod color;
 mod exec;
 mod frame;
@@ -51,7 +65,7 @@ use exec::{Attachments, Resources};
 use gpu::{Gpu, Pipelines};
 use kit_paint::{DrawList, RenderError};
 use kit_view::CosmicText;
-use plan::{PlanEnv, Planner};
+use plan::{Behind, PlanEnv, Planner};
 use wgpu::util::DeviceExt;
 
 /// The texture the UI draws onto. Existing contents are kept (`LoadOp::Load`).
@@ -64,6 +78,17 @@ pub struct WgpuSurface {
     pub size: (u32, u32),
     /// Device px per logical px.
     pub scale_factor: f32,
+}
+
+/// The scene the UI is drawn over, which `Draw::BackdropBlur` (frosted glass) blurs. Any size: it is stretched over
+/// the target. It may be the target's own texture: the blur reads it before the UI draws on it.
+#[derive(Copy, Clone, Debug)]
+pub struct BackdropTexture<'a> {
+    /// Mip 0 of a single-sample 2D texture with `TEXTURE_BINDING` usage and a filterable format.
+    pub view: &'a wgpu::TextureView,
+    /// The view's format. An sRGB format is decoded by the sampler; any other must hold values in the target's
+    /// blending space (as for [`WgpuUi::register_texture`]).
+    pub format: wgpu::TextureFormat,
 }
 
 /// A surface plus the encoder to record into, so the UI can follow the game scene in the same command buffer.
@@ -79,6 +104,7 @@ pub struct WgpuUi {
     images: image::Images,
     tess: tess::TessCache,
     attachments: Attachments,
+    blurs: blur::Blurs,
     out: Output,
     generation: u64,
     stats: FrameStats,
@@ -96,6 +122,7 @@ impl WgpuUi {
             images: image::Images::default(),
             tess: tess::TessCache::new(),
             attachments: Attachments::new(),
+            blurs: blur::Blurs::default(),
             out: Output::of(format),
             generation: 0,
             stats: FrameStats::default(),
@@ -150,12 +177,55 @@ impl WgpuUi {
 }
 
 impl WgpuUi {
-    /// Records the UI into `target.encoder`, over the existing contents of `target.surface`.
+    /// Records the UI into `target.encoder`, over the existing contents of `target.surface`. Glass
+    /// (`Draw::BackdropBlur`) draws nothing: use [`Self::render_over`] to give it a backdrop.
     pub fn render(
         &mut self,
         list: &DrawList,
         text: &mut CosmicText,
         target: WgpuTarget<'_>,
+    ) -> Result<(), RenderError> {
+        self.draw(list, text, target, None)
+    }
+
+    /// [`Self::render`], with `backdrop` blurred under every `Draw::BackdropBlur`.
+    pub fn render_over(
+        &mut self,
+        list: &DrawList,
+        text: &mut CosmicText,
+        target: WgpuTarget<'_>,
+        backdrop: BackdropTexture<'_>,
+    ) -> Result<(), RenderError> {
+        let t = backdrop.view.texture();
+        let bad = |why: &str| Err(RenderError::Backend(format!("backdrop texture {why}")));
+        let filterable = backdrop
+            .format
+            .guaranteed_format_features(self.gpu.device.features())
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+        if !t.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            return bad("lacks TEXTURE_BINDING usage");
+        }
+        if t.sample_count() != 1 || t.dimension() != wgpu::TextureDimension::D2 {
+            return bad("must be a single-sample 2D texture");
+        }
+        if !filterable {
+            return bad(&format!("format {:?} is not filterable", backdrop.format));
+        }
+        let source = blur::Source {
+            view: backdrop.view,
+            format: backdrop.format,
+            size: (t.width(), t.height()),
+        };
+        self.draw(list, text, target, Some(source))
+    }
+
+    fn draw(
+        &mut self,
+        list: &DrawList,
+        text: &mut CosmicText,
+        target: WgpuTarget<'_>,
+        backdrop: Option<blur::Source<'_>>,
     ) -> Result<(), RenderError> {
         if !list.layers_balanced() {
             return Err(RenderError::UnbalancedLayers);
@@ -183,6 +253,10 @@ impl WgpuUi {
             size: surface.size,
             out: self.out,
             generation: self.generation,
+            behind: match &backdrop {
+                None => Behind::Nothing,
+                Some(source) => Behind::Texture(source.size),
+            },
         })
         .plan(list)?;
         self.attachments
@@ -212,19 +286,35 @@ impl WgpuUi {
                 resource: view_buffer.as_entire_binding(),
             }],
         });
-        self.stats = exec::run(
+        // Glass reads the pyramid, so it is recorded ahead of every UI pass. No glass, no blur work.
+        let blur_passes = match &backdrop {
+            None => 0,
+            Some(source) => self.blurs.record(
+                &self.gpu,
+                target.encoder,
+                source,
+                &plan.blurs,
+                self.out,
+                self.generation,
+            ),
+        };
+        let mut stats = exec::run(
             target.encoder,
             &Resources {
                 pipelines: &self.pipelines,
                 atlas: &self.atlas,
                 images: &self.images,
                 attachments: &self.attachments,
+                blurs: &self.blurs,
                 view_bind: &view_bind,
                 buffer: &buffer,
                 main_view: &surface.view,
             },
             &passes,
         );
+        stats.passes += blur_passes;
+        stats.draw_calls += blur_passes;
+        self.stats = stats;
         Ok(())
     }
 }

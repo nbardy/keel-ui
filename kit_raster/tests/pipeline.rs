@@ -243,3 +243,53 @@ fn drop_shadow_is_soft_offset_and_bounded() {
         "the fill covers the shadow"
     );
 }
+
+/// Black/white squares of `cell` px.
+fn checker(w: u32, h: u32, cell: u32) -> Pixmap {
+    let mut p = Pixmap::new(w, h).expect("size");
+    for (i, px) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let v = if (x / cell + y / cell).is_multiple_of(2) {
+            0
+        } else {
+            255
+        };
+        px.copy_from_slice(&[v, v, v, 255]);
+    }
+    p
+}
+
+/// Sigma 8 over a checker of period 8 leaves contrast exp(-2 pi^2 sigma^2 f^2) ~ e^-39: the interior is the linear-light
+/// mean 0.5, which encodes to 188. Outside the rounded rect, the corner cut included, nothing changes.
+#[test]
+fn backdrop_blur_frosts_the_target_inside_its_rounded_rect_only() {
+    let mut target = checker(64, 64, 4);
+    let before = target.clone();
+    let glass = Draw::BackdropBlur {
+        rect: Rect::new(8.0, 8.0, 56.0, 56.0),
+        radii: RoundedRectRadii::from_single_radius(12.0),
+        radius: 8.0,
+    };
+    render(vec![glass], &mut target).expect("renders");
+    for y in (20..44).step_by(3) {
+        for x in (20..44).step_by(3) {
+            let [r, g, b] = px(&target, x, y);
+            assert!(
+                r.abs_diff(188) <= 4 && r == g && g == b,
+                "({x},{y}) = {r},{g},{b}"
+            );
+        }
+    }
+    for (x, y) in [
+        (8, 8),
+        (55, 8),
+        (8, 55),
+        (55, 55),
+        (0, 30),
+        (60, 30),
+        (30, 2),
+        (30, 60),
+    ] {
+        assert_eq!(px(&target, x, y), px(&before, x, y), "({x},{y}) changed");
+    }
+}

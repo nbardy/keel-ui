@@ -1,7 +1,9 @@
 //! Real-GPU harness shared by the kit_wgpu integration tests: a target texture, a `WgpuUi` over it, and readback.
+// Each test binary uses its own subset of the harness.
+#![allow(dead_code)]
 use kit_paint::{DrawList, RenderError};
 use kit_view::CosmicText;
-use kit_wgpu::{FrameTarget, WgpuSurface, WgpuUi};
+use kit_wgpu::{BackdropTexture, FrameTarget, WgpuSurface, WgpuUi};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub type Px = [u8; 4];
@@ -10,7 +12,7 @@ pub struct Harness {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub ui: WgpuUi,
-    texture: wgpu::Texture,
+    pub texture: wgpu::Texture,
     pub surface: WgpuSurface,
     pub size: (u32, u32),
 }
@@ -37,7 +39,11 @@ impl Harness {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            // TEXTURE_BINDING | COPY_DST: the glass tests seed the target and use it as its own backdrop.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let surface = WgpuSurface {
@@ -79,13 +85,7 @@ impl Harness {
                 ..Default::default()
             });
         }
-        let viewport = kit_core::Viewport::new(
-            kit_core::kurbo::Size::new(
-                f64::from(self.size.0) / f64::from(self.surface.scale_factor),
-                f64::from(self.size.1) / f64::from(self.surface.scale_factor),
-            ),
-            f64::from(self.surface.scale_factor),
-        );
+        let viewport = self.viewport();
         let mut frame = self.ui.begin_frame(text, viewport);
         let result = frame.record(
             list,
@@ -98,6 +98,59 @@ impl Harness {
         );
         frame.submitted(self.queue.submit([encoder.finish()]));
         result
+    }
+
+    /// Overwrites the target with RGBA8 `bytes` (row-major, tightly packed): the "scene" glass will blur.
+    pub fn seed(&self, bytes: &[u8]) {
+        let (w, h) = self.size;
+        self.queue.write_texture(
+            self.texture.as_image_copy(),
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// One frame over the target's current pixels, with the target itself as the glass backdrop.
+    pub fn frame_over(
+        &mut self,
+        list: &DrawList,
+        text: &mut CosmicText,
+    ) -> Result<(), RenderError> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let viewport = self.viewport();
+        let mut frame = self.ui.begin_frame(text, viewport);
+        let result = frame.record_over(
+            list,
+            FrameTarget {
+                encoder: &mut encoder,
+                view: &self.surface.view,
+                format: self.surface.format,
+                size: self.size,
+            },
+            BackdropTexture {
+                view: &self.surface.view,
+                format: self.surface.format,
+            },
+        );
+        frame.submitted(self.queue.submit([encoder.finish()]));
+        result
+    }
+
+    fn viewport(&self) -> kit_core::Viewport {
+        let s = f64::from(self.surface.scale_factor);
+        kit_core::Viewport::new(
+            kit_core::kurbo::Size::new(f64::from(self.size.0) / s, f64::from(self.size.1) / s),
+            s,
+        )
     }
 
     pub fn read(&self) -> Vec<Px> {

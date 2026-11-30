@@ -67,11 +67,23 @@ pub enum Shadow {
     },
 }
 
-/// Background surface of a panel: fill + corner radii + border + shadow.
+/// What a surface shows of the backdrop (the scene the whole UI is drawn over) under its fill.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum Backdrop {
+    /// The fill alone.
+    None,
+    /// Frosted glass: the backdrop blurred by a Gaussian of standard deviation `radius` logical px (as CSS
+    /// `backdrop-filter: blur(radius)`), clipped to the surface's rounded rect, under a fill that should be
+    /// translucent. A renderer given no backdrop draws the fill alone.
+    Blur { radius: f64 },
+}
+
+/// Background surface of a panel: backdrop + fill + corner radii + border + shadow.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Surface {
     pub fill: Brush,
     pub radii: RoundedRectRadii,
     pub border: Border,
     pub shadow: Shadow,
+    pub backdrop: Backdrop,
 }

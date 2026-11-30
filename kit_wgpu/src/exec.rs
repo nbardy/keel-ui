@@ -147,9 +147,9 @@ pub(crate) fn lower(passes: Vec<PassPlan>) -> (Vec<PassCmds>, Vec<u8>) {
 
 #[derive(Copy, Clone, Eq, PartialEq, Default, Debug)]
 pub struct FrameStats {
-    /// `draw`/`draw_indexed` calls the renderer issued (group composites included).
+    /// `draw`/`draw_indexed` calls the renderer issued (group composites and backdrop blur passes included).
     pub draw_calls: u32,
-    /// Render passes begun (1 unless a translucent group forces an offscreen pass).
+    /// Render passes begun (1 unless a translucent group forces an offscreen pass or backdrop blur runs its pyramid).
     pub passes: u32,
 }
 
@@ -165,6 +165,7 @@ pub(crate) struct Resources<'a> {
     pub atlas: &'a Atlas,
     pub images: &'a crate::image::Images,
     pub attachments: &'a Attachments,
+    pub blurs: &'a crate::blur::Blurs,
     pub view_bind: &'a wgpu::BindGroup,
     pub buffer: &'a wgpu::Buffer,
     pub main_view: &'a wgpu::TextureView,
@@ -233,6 +234,7 @@ pub(crate) fn run(
                         Source::Image(key, filter) => res.images.bind(key, filter),
                         Source::Glyph(page) => res.atlas.bind_group(page),
                         Source::Group(d) => &res.attachments.groups[d - 1].bind_group,
+                        Source::Backdrop(key) => res.blurs.bind(key),
                     };
                     use_pipe(&mut pass, &mut current, Pipe::Tex, &res.pipelines.tex);
                     pass.set_bind_group(1, bind, &[]);

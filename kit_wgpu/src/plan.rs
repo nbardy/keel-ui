@@ -8,6 +8,7 @@
 //! clips are scissors; a translucent layer with two or more drawing items renders into an offscreen texture and is
 //! composited back once.
 use crate::atlas::{Atlas, PageId, Slot};
+use crate::blur::BlurKey;
 use crate::color::Output;
 use crate::geom::{DevRect, rects_overlap};
 use crate::gpu::{Gpu, QUAD_FLOATS, TESS_FLOATS, TEX_FLOATS};
@@ -26,6 +27,17 @@ pub(crate) enum Source {
     Image(ImageKey, Filter),
     /// Offscreen group `depth` (1-based), composited source-over.
     Group(usize),
+    /// The blurred backdrop of one blur strength (`blur.rs`).
+    Backdrop(BlurKey),
+}
+
+/// What `Draw::BackdropBlur` samples this frame, classified once by `WgpuUi`.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Behind {
+    /// No backdrop texture: glass draws nothing and its translucent fill shows alone.
+    Nothing,
+    /// A backdrop texture of this size (physical px), stretched over the target.
+    Texture((u32, u32)),
 }
 
 pub(crate) enum Item {
@@ -228,6 +240,7 @@ fn translucent_groups(list: &DrawList) -> Vec<bool> {
             Draw::Fill { .. }
             | Draw::Stroke { .. }
             | Draw::RoundRect { .. }
+            | Draw::BackdropBlur { .. }
             | Draw::Glyphs { .. }
             | Draw::Image { .. }
             | Draw::Caret { .. } => {
@@ -348,6 +361,8 @@ pub(crate) struct Plan {
     pub passes: Vec<PassPlan>,
     /// Deepest offscreen group nesting used.
     pub groups: usize,
+    /// Blur strengths the frame samples, in first-use order; empty means no blur work at all.
+    pub blurs: Vec<BlurKey>,
 }
 
 /// Everything the planner reads from the renderer.
@@ -361,6 +376,7 @@ pub(crate) struct PlanEnv<'a> {
     pub size: (u32, u32),
     pub out: Output,
     pub generation: u64,
+    pub behind: Behind,
 }
 
 pub(crate) struct Planner<'a> {
@@ -373,6 +389,8 @@ pub(crate) struct Planner<'a> {
     size: (u32, u32),
     out: Output,
     generation: u64,
+    behind: Behind,
+    blurs: Vec<BlurKey>,
     passes: Vec<PassPlan>,
     cur: Builder,
     frames: Vec<Frame>,
@@ -394,6 +412,8 @@ impl<'a> Planner<'a> {
             size: env.size,
             out: env.out,
             generation: env.generation,
+            behind: env.behind,
+            blurs: Vec::new(),
             passes: Vec::new(),
             cur: Builder::new(PassTarget::Main, env.size),
             frames: Vec::new(),
@@ -430,6 +450,7 @@ impl<'a> Planner<'a> {
         Ok(Plan {
             passes: self.passes,
             groups: self.max_group,
+            blurs: self.blurs,
         })
     }
     fn item(&mut self, item: &Draw, eff: f32, group: bool) -> Result<(), RenderError> {
@@ -453,15 +474,7 @@ impl<'a> Planner<'a> {
                         (texels.y() + texels.height()) as f32 / th,
                     ];
                     let mut inst = tex_inst(r, uv, self.out.premul(style.tint, m), KIND_PREMUL);
-                    let cap = r.width().min(r.height()) / 2.0;
-                    for (dst, radius) in inst[16..20].iter_mut().zip([
-                        style.radii.top_left,
-                        style.radii.top_right,
-                        style.radii.bottom_right,
-                        style.radii.bottom_left,
-                    ]) {
-                        *dst = (radius * self.scale).clamp(0.0, cap) as f32;
-                    }
+                    self.corner_radii(&mut inst, r, style.radii);
                     self.add(Item::Tex(Source::Image(image.key(), style.filter), inst), r);
                 }
                 Ok(())
@@ -499,6 +512,17 @@ impl<'a> Planner<'a> {
                 border,
                 shadow,
             } => self.round_rect(*rect, *radii, fill, border, shadow, m),
+            Draw::BackdropBlur {
+                rect,
+                radii,
+                radius,
+            } => {
+                match self.behind {
+                    Behind::Nothing => {}
+                    Behind::Texture(size) => self.glass(*rect, *radii, *radius, size, m),
+                }
+                Ok(())
+            }
             Draw::Glyphs {
                 layout,
                 origin,
@@ -572,6 +596,51 @@ impl<'a> Planner<'a> {
                 self.cur.leave()
             }
         }
+    }
+
+    /// Rounded-rect mask of a premultiplied textured instance over device rect `r`.
+    fn corner_radii(&self, inst: &mut [f32; TEX_FLOATS], r: Rect, radii: RoundedRectRadii) {
+        let cap = r.width().min(r.height()) / 2.0;
+        for (dst, radius) in inst[16..20].iter_mut().zip([
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ]) {
+            *dst = (radius * self.scale).clamp(0.0, cap) as f32;
+        }
+    }
+
+    /// Frosted glass: the blurred backdrop at the rect's own screen position, opaque inside the rounded rect, through
+    /// the textured pipeline (scissor, group and order handling as for any image).
+    fn glass(
+        &mut self,
+        rect: Rect,
+        radii: RoundedRectRadii,
+        radius: f64,
+        size: (u32, u32),
+        m: f32,
+    ) {
+        let r = scaled(rect, self.scale);
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            return;
+        }
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        // Logical px -> target px -> backdrop px (the backdrop may be a different resolution).
+        let sigma = radius.max(0.0) * self.scale * f64::from(size.0) / w;
+        let key = BlurKey::new(sigma, size);
+        if !self.blurs.contains(&key) {
+            self.blurs.push(key);
+        }
+        let uv = [
+            (r.x0 / w) as f32,
+            (r.y0 / h) as f32,
+            (r.x1 / w) as f32,
+            (r.y1 / h) as f32,
+        ];
+        let mut inst = tex_inst(r, uv, [m; 4], KIND_PREMUL);
+        self.corner_radii(&mut inst, r, radii);
+        self.add(Item::Tex(Source::Backdrop(key), inst), r);
     }
 
     fn mesh_item(&mut self, mesh: &Mesh, color: Color, m: f32) {

@@ -34,18 +34,20 @@ pub enum Scene {
     ClippedScroll,
     DragGhost,
     Images,
+    Glass,
 }
 
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct UnknownScene(pub String);
 
 impl Scene {
-    pub const ALL: [Scene; 5] = [
+    pub const ALL: [Scene; 6] = [
         Scene::HudBar,
         Scene::NestedLayers,
         Scene::ClippedScroll,
         Scene::DragGhost,
         Scene::Images,
+        Scene::Glass,
     ];
     /// Also the golden file stem.
     pub fn name(self) -> &'static str {
@@ -55,6 +57,7 @@ impl Scene {
             Scene::ClippedScroll => "clipped_scroll",
             Scene::DragGhost => "drag_ghost",
             Scene::Images => "images",
+            Scene::Glass => "glass",
         }
     }
     pub fn from_name(name: &str) -> Result<Scene, UnknownScene> {
@@ -70,6 +73,7 @@ impl Scene {
             Scene::ClippedScroll => clipped_scroll(),
             Scene::DragGhost => drag_ghost(),
             Scene::Images => images(),
+            Scene::Glass => glass(),
         }
     }
     pub fn render(self) -> Pixmap {
@@ -82,8 +86,8 @@ pub struct Fixture {
     pub list: DrawList,
     pub pixels: Vec<kit_view::ImagePixels>,
     pub text: CosmicText,
-    /// What the scene is drawn over.
-    pub backdrop: Color,
+    /// What the scene is drawn over (device px, premultiplied RGBA8, `size`): also what glass blurs.
+    pub backdrop: Pixmap,
     /// Device px (the scale factor is 1).
     pub size: (u32, u32),
 }
@@ -95,8 +99,7 @@ impl Fixture {
         for pixels in &self.pixels {
             ui.register_pixels(pixels).expect("fixture pixels");
         }
-        let mut pixmap = Pixmap::new(self.size.0, self.size.1).expect("scene size is non-zero");
-        pixmap.fill(crate::convert::color(self.backdrop));
+        let mut pixmap = self.backdrop.clone();
         ui.render(&self.list, &mut self.text, &mut pixmap)
             .expect("scene draw list renders");
         pixmap
@@ -162,6 +165,7 @@ fn surface(fill: Color, radii: f64, border: Border, shadow: Shadow) -> Surface {
         radii: radius(radii),
         border,
         shadow,
+        backdrop: kit_core::Backdrop::None,
     }
 }
 fn labelled(role: Role, label: &str) -> A11y {
@@ -212,12 +216,15 @@ fn picture(l: Laid, mem: &UiMemory, edit: impl FnOnce(&mut DrawList)) -> Fixture
     let mut list = paint(&l.laid, mem, &th, Time::default());
     edit(&mut list);
     let size = l.laid.viewport.size;
+    let size = (size.width as u32, size.height as u32);
+    let mut backdrop = Pixmap::new(size.0, size.1).expect("scene size is non-zero");
+    backdrop.fill(crate::convert::color(th.colors.surface_inset));
     Fixture {
         pixels: Vec::new(),
         list,
         text: l.text,
-        backdrop: th.colors.surface_inset,
-        size: (size.width as u32, size.height as u32),
+        backdrop,
+        size,
     }
 }
 
@@ -667,5 +674,43 @@ fn images() -> Fixture {
     );
     let mut fx = picture(lay(root, size), &memory(size), |_| {});
     fx.pixels.push(pixels);
+    fx
+}
+
+/// A frosted-glass card (`Backdrop::Blur`, sigma 8) with a hairline edge and a label, over a 4 px black/white checker
+/// that stands in for a game scene: inside the card the checker blurs to its linear-light mean under the tint,
+/// outside it stays sharp.
+fn glass() -> Fixture {
+    let c = theme().colors;
+    let size = Size::new(160.0, 96.0);
+    let card = parent(
+        r(24.0, 16.0, 112.0, 64.0),
+        vec![label(r(40.0, 38.0, 80.0, 20.0), "GLASS", 16.0, c.text)],
+        |k| {
+            panel(
+                Style::column(),
+                Surface {
+                    backdrop: kit_core::Backdrop::Blur { radius: 8.0 },
+                    ..surface(
+                        c.surface.multiply_alpha(0.55),
+                        12.0,
+                        Border::Solid {
+                            width: 1.0,
+                            color: Color::WHITE.with_alpha(0.18),
+                        },
+                        Shadow::None,
+                    )
+                },
+                k,
+            )
+        },
+    );
+    let root = parent(r(0.0, 0.0, 160.0, 96.0), vec![card], column);
+    let mut fx = picture(lay(root, size), &memory(size), |_| {});
+    for (i, px) in fx.backdrop.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % fx.size.0, i as u32 / fx.size.0);
+        let v = if (x / 4 + y / 4).is_multiple_of(2) { 0 } else { 255 };
+        px.copy_from_slice(&[v, v, v, 255]);
+    }
     fx
 }

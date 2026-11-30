@@ -1,7 +1,7 @@
 use crate::{Draw, DrawList};
 use kit_core::kurbo::{Affine, Ellipse, Point, Rect, RoundedRect, RoundedRectRadii, Vec2};
 use kit_core::peniko::{Brush, Color};
-use kit_core::{Border, Clip, MotionPref, Redraw, Shadow, Shape, ShapeSpec, Theme, Time};
+use kit_core::{Backdrop, Border, Clip, MotionPref, Redraw, Shadow, Shape, ShapeSpec, Theme, Time};
 use kit_input::{AnimKey, Focus, UiMemory};
 use kit_view::{
     ClipSpec, FieldGeometry, FieldStyle, FieldView, LaidKind, LaidNode, LaidOut, Layer, Paint,
@@ -45,6 +45,14 @@ impl<Msg> Painter<'_, Msg> {
         match &n.kind {
             LaidKind::Stack { children } => self.all(children, off),
             LaidKind::Panel { surface, children } => {
+                match surface.backdrop {
+                    Backdrop::None => {}
+                    Backdrop::Blur { radius } => self.out.push(Draw::BackdropBlur {
+                        rect,
+                        radii: surface.radii,
+                        radius,
+                    }),
+                }
                 self.out.push(Draw::RoundRect {
                     rect,
                     radii: surface.radii,

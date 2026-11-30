@@ -144,6 +144,7 @@ fn hud(shown: Shown) -> Node<Msg> {
                     radii: Default::default(),
                     border: Border::None,
                     shadow: Shadow::None,
+                    backdrop: kit_core::Backdrop::None,
                 },
                 vec![block(40.0, 40.0), text(format!("{i}"), ts.clone())],
             ),

@@ -2,7 +2,7 @@
 //! call UiFrame::submitted with its submission index, even if record returned an error.
 //! Dropping without submission abandons the frame and keeps its atlas pages referenced.
 
-use crate::{WgpuSurface, WgpuTarget, WgpuUi};
+use crate::{BackdropTexture, WgpuSurface, WgpuTarget, WgpuUi};
 use kit_core::Viewport;
 use kit_paint::{DrawList, RenderError};
 use kit_view::CosmicText;
@@ -60,14 +60,9 @@ impl UiFrame<'_> {
     pub fn text(&mut self) -> &mut CosmicText {
         self.text
     }
-    /// Record `list` over `target`'s existing pixels.
+    /// Record `list` over `target`'s existing pixels. Glass draws nothing: see [`Self::record_over`].
     pub fn record(&mut self, list: &DrawList, target: FrameTarget<'_>) -> Result<(), RenderError> {
-        let surface = WgpuSurface {
-            view: target.view.clone(),
-            format: target.format,
-            size: target.size,
-            scale_factor: self.viewport.scale_factor as f32,
-        };
+        let surface = self.surface(&target);
         self.gpu.render(
             list,
             self.text,
@@ -76,6 +71,32 @@ impl UiFrame<'_> {
                 surface: &surface,
             },
         )
+    }
+    /// [`Self::record`], with `backdrop` (usually the scene colour just rendered) blurred under frosted glass.
+    pub fn record_over(
+        &mut self,
+        list: &DrawList,
+        target: FrameTarget<'_>,
+        backdrop: BackdropTexture<'_>,
+    ) -> Result<(), RenderError> {
+        let surface = self.surface(&target);
+        self.gpu.render_over(
+            list,
+            self.text,
+            WgpuTarget {
+                encoder: target.encoder,
+                surface: &surface,
+            },
+            backdrop,
+        )
+    }
+    fn surface(&self, target: &FrameTarget<'_>) -> WgpuSurface {
+        WgpuSurface {
+            view: target.view.clone(),
+            format: target.format,
+            size: target.size,
+            scale_factor: self.viewport.scale_factor as f32,
+        }
     }
 }
 
